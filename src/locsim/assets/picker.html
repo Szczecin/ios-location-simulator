@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iOS 定位选点</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:#e8eaed; background:#111; }
+  #map { position:absolute; inset:0; overflow:hidden; cursor:grab; touch-action:none; background:#1b1d21; }
+  #map.dragging { cursor:grabbing; }
+  .tile { position:absolute; width:256px; height:256px; pointer-events:none; user-select:none; -webkit-user-drag:none; }
+  #pin { position:absolute; width:26px; height:34px; margin:-34px 0 0 -13px; pointer-events:none; display:none; }
+  #pin svg { display:block; filter:drop-shadow(0 2px 4px rgba(0,0,0,.6)); }
+  .panel { position:absolute; background:rgba(22,24,28,.92); backdrop-filter:blur(8px); border:1px solid #2c3037; border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.45); }
+  #left { left:16px; top:16px; width:300px; padding:14px; }
+  #left h1 { margin:0 0 10px; font-size:15px; font-weight:600; letter-spacing:.3px; }
+  .row { display:flex; gap:8px; align-items:center; margin-bottom:8px; }
+  label { font-size:12px; color:#9aa0a6; }
+  input[type=text] { flex:1; min-width:0; background:#0e1013; border:1px solid #333840; color:#e8eaed; border-radius:6px; padding:6px 8px; font:inherit; font-size:13px; }
+  input[type=text]:focus { outline:none; border-color:#4c8bf5; }
+  button { background:#24272d; border:1px solid #383d46; color:#dfe3e8; border-radius:6px; padding:6px 12px; font:inherit; font-size:13px; cursor:pointer; }
+  button:hover { background:#2c3037; }
+  button.primary { background:#3b7cf6; border-color:#3b7cf6; color:#fff; }
+  button.primary:hover { background:#4c8bf5; }
+  button.ghost { background:transparent; }
+  .coords { font:12px/1.6 Consolas,monospace; color:#aeb4bd; background:#0e1013; border:1px solid #2a2e35; border-radius:6px; padding:8px 10px; margin:10px 0; }
+  .coords b { color:#e8eaed; font-weight:600; }
+  .hint { font-size:11px; color:#6f757d; margin-top:8px; }
+  #right { right:16px; top:16px; padding:6px; display:flex; gap:6px; }
+  #zoom { right:16px; bottom:24px; display:flex; flex-direction:column; padding:4px; }
+  #zoom button { width:34px; height:34px; padding:0; font-size:18px; line-height:1; }
+  #toast { left:50%; bottom:28px; transform:translateX(-50%); padding:10px 18px; display:none; }
+  .sep { height:1px; background:#2c3037; margin:10px -14px; }
+  .k { color:#6f757d; }
+</style>
+</head>
+<body>
+<div id="map">
+  <div id="tiles"></div>
+  <div id="pin"><svg width="26" height="34" viewBox="0 0 26 34"><path d="M13 0C5.8 0 0 5.6 0 12.6 0 22 13 34 13 34s13-12 13-21.4C26 5.6 20.2 0 13 0z" fill="#3b7cf6"/><circle cx="13" cy="12.3" r="5" fill="#fff"/></svg></div>
+</div>
+
+<div id="left" class="panel">
+  <h1>选择模拟定位</h1>
+  <div class="row">
+    <button id="btn-here" class="ghost" style="flex:1">回到初始点</button>
+  </div>
+  <div class="coords" id="readout">点击地图放置定位点</div>
+  <div class="row">
+    <input type="text" id="addr" placeholder="粘贴坐标：经度,纬度">
+  </div>
+  <div class="row">
+    <label><input type="radio" name="cs" value="gcj" checked> GCJ-02（高德）</label>
+    <label><input type="radio" name="cs" value="wgs"> WGS-84（GPS）</label>
+    <button id="btn-goto">跳转</button>
+  </div>
+  <div class="sep"></div>
+  <div class="row" style="margin-bottom:0">
+    <button id="btn-cancel" class="ghost" style="flex:1">取消</button>
+    <button id="btn-ok" class="primary" style="flex:2" disabled>应用到 iPhone</button>
+  </div>
+  <div class="hint">左键拖动平移，滚轮缩放。点位以 WGS-84 写入设备。</div>
+</div>
+
+<div id="right" class="panel">
+  <button data-style="8" class="style-btn">街道</button>
+  <button data-style="6" class="style-btn">卫星</button>
+</div>
+<div id="zoom" class="panel">
+  <button id="zin">+</button>
+  <button id="zout">−</button>
+</div>
+<div id="toast" class="panel"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  // 每次打开随机落在地球上某处（按 WGS-84 均匀采样，再转到高德用的 GCJ-02）
+  var DEFAULT_CENTER = (function () {
+    var lat = Math.asin(2 * Math.random() - 1) * 180 / Math.PI;
+    var lng = Math.random() * 360 - 180;
+    return wgsToGcj(lng, lat);
+  })();
+  var TILE = 256, MINZ = 3, MAXZ = 18;
+
+  var mapEl = document.getElementById("map");
+  var tilesEl = document.getElementById("tiles");
+  var pinEl = document.getElementById("pin");
+  var readout = document.getElementById("readout");
+  var okBtn = document.getElementById("btn-ok");
+
+  var view = { lng: DEFAULT_CENTER.lng, lat: DEFAULT_CENTER.lat, z: 16 };
+  var picked = null;   // { gcjLng, gcjLat }
+  var tileStyle = "8";
+  var tileCache = {};
+  var renderQueued = false;
+
+  /* ---------- 坐标转换 ---------- */
+  var A = 6378245.0, EE = 0.00669342162296594323;
+  function tLat(x, y) {
+    var r = -100.0 + 2.0*x + 3.0*y + 0.2*y*y + 0.1*x*y + 0.2*Math.sqrt(Math.abs(x));
+    r += (20.0*Math.sin(6.0*x*Math.PI) + 20.0*Math.sin(2.0*x*Math.PI)) * 2.0/3.0;
+    r += (20.0*Math.sin(y*Math.PI) + 40.0*Math.sin(y/3.0*Math.PI)) * 2.0/3.0;
+    r += (160.0*Math.sin(y/12.0*Math.PI) + 320*Math.sin(y*Math.PI/30.0)) * 2.0/3.0;
+    return r;
+  }
+  function tLng(x, y) {
+    var r = 300.0 + x + 2.0*y + 0.1*x*x + 0.1*x*y + 0.1*Math.sqrt(Math.abs(x));
+    r += (20.0*Math.sin(6.0*x*Math.PI) + 20.0*Math.sin(2.0*x*Math.PI)) * 2.0/3.0;
+    r += (20.0*Math.sin(x*Math.PI) + 40.0*Math.sin(x/3.0*Math.PI)) * 2.0/3.0;
+    r += (150.0*Math.sin(x/12.0*Math.PI) + 300.0*Math.sin(x/30.0*Math.PI)) * 2.0/3.0;
+    return r;
+  }
+  function isOutOfChina(lng, lat) {
+    return !(73.66 < lng && lng < 135.05 && 3.86 < lat && lat < 53.55);
+  }
+  function gcjToWgs(lng, lat) {
+    if (isOutOfChina(lng, lat)) return { lng: lng, lat: lat };
+    var dLat = tLat(lng - 105.0, lat - 35.0);
+    var dLng = tLng(lng - 105.0, lat - 35.0);
+    var rad = lat / 180.0 * Math.PI;
+    var magic = 1 - EE * Math.sin(rad) * Math.sin(rad);
+    var sq = Math.sqrt(magic);
+    dLat = (dLat * 180.0) / ((A * (1 - EE)) / (magic * sq) * Math.PI);
+    dLng = (dLng * 180.0) / (A / sq * Math.cos(rad) * Math.PI);
+    return { lng: lng - dLng, lat: lat - dLat };
+  }
+  function wgsToGcj(lng, lat) {
+    if (isOutOfChina(lng, lat)) return { lng: lng, lat: lat };
+    var dLat = tLat(lng - 105.0, lat - 35.0);
+    var dLng = tLng(lng - 105.0, lat - 35.0);
+    var rad = lat / 180.0 * Math.PI;
+    var magic = 1 - EE * Math.sin(rad) * Math.sin(rad);
+    var sq = Math.sqrt(magic);
+    dLat = (dLat * 180.0) / ((A * (1 - EE)) / (magic * sq) * Math.PI);
+    dLng = (dLng * 180.0) / (A / sq * Math.cos(rad) * Math.PI);
+    return { lng: lng + dLng, lat: lat + dLat };
+  }
+
+  /* 高德只在中国境内有详细底图，境外用 Esri 的公开底图（WGS-84） */
+  function tileUrl(x, y, z, style, world) {
+    if (world) {
+      var layer = style === "6" ? "World_Imagery" : "World_Street_Map";
+      return "https://server.arcgisonline.com/ArcGIS/rest/services/" + layer +
+             "/MapServer/tile/" + z + "/" + y + "/" + x;
+    }
+    return "https://web" + (style === "6" ? "st" : "rd") + "0" + (1 + (Math.abs(x + y) % 4)) +
+           ".is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=" + style +
+           "&x=" + x + "&y=" + y + "&z=" + z;
+  }
+
+  /* ---------- 墨卡托 ---------- */
+  function lngToX(lng, z) { return (lng + 180) / 360 * Math.pow(2, z); }
+  function latToY(lat, z) {
+    var r = lat * Math.PI / 180;
+    return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * Math.pow(2, z);
+  }
+  function xToLng(x, z) { return x / Math.pow(2, z) * 360 - 180; }
+  function yToLat(y, z) {
+    var n = Math.PI - 2 * Math.PI * y / Math.pow(2, z);
+    return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  }
+
+  /* ---------- 渲染 ---------- */
+  function render() {
+    renderQueued = false;
+    var w = mapEl.clientWidth, h = mapEl.clientHeight;
+    var z = view.z;
+
+    // 注意：amap 瓦片按 GCJ-02 坐标切片
+    var cx = lngToX(view.lng, z), cy = latToY(view.lat, z);
+    var tlX = Math.floor(cx - (w / 2) / TILE), tlY = Math.floor(cy - (h / 2) / TILE);
+    var brX = Math.floor(cx + (w / 2) / TILE), brY = Math.floor(cy + (h / 2) / TILE);
+    var n = Math.pow(2, z);
+    var world = isOutOfChina(view.lng, view.lat);
+    var html = "";
+    for (var tx = tlX; tx <= brX; tx++) {
+      for (var ty = tlY; ty <= brY; ty++) {
+        if (ty < 0 || ty >= n) continue;
+        var wx = ((tx % n) + n) % n;
+        var left = Math.round((tx - cx) * TILE + w / 2);
+        var top = Math.round((ty - cy) * TILE + h / 2);
+        var key = (world ? "w/" : "c/") + z + "/" + wx + "/" + ty + "/" + tileStyle;
+        var src = tileCache[key] || tileUrl(wx, ty, z, tileStyle, world);
+        tileCache[key] = src;
+        html += '<img class="tile" src="' + src + '" style="left:' + left + 'px;top:' + top + 'px">';
+      }
+    }
+    tilesEl.innerHTML = html;
+
+    if (picked) {
+      var px = (lngToX(picked.gcjLng, z) - cx) * TILE + w / 2;
+      var py = (latToY(picked.gcjLat, z) - cy) * TILE + h / 2;
+      if (px > -40 && px < w + 40 && py > -40 && py < h + 40) {
+        pinEl.style.display = "block";
+        pinEl.style.left = px + "px";
+        pinEl.style.top = py + "px";
+      } else {
+        pinEl.style.display = "none";
+      }
+      var wgs = gcjToWgs(picked.gcjLng, picked.gcjLat);
+      readout.innerHTML =
+        '<b>' + wgs.lat.toFixed(6) + ", " + wgs.lng.toFixed(6) + '</b> <span class="k">WGS-84 → 设备</span><br>' +
+        '<span class="k">GCJ-02 ' + picked.gcjLat.toFixed(6) + ", " + picked.gcjLng.toFixed(6) + '</span>';
+      okBtn.disabled = false;
+    } else {
+      pinEl.style.display = "none";
+      readout.innerHTML = '点击地图放置定位点';
+      okBtn.disabled = true;
+    }
+  }
+  function queueRender() {
+    if (!renderQueued) { renderQueued = true; requestAnimationFrame(render); }
+  }
+
+  /* ---------- 交互 ---------- */
+  var drag = null;
+  mapEl.addEventListener("pointerdown", function (e) {
+    try { mapEl.setPointerCapture(e.pointerId); } catch (err) {}
+    drag = { x: e.clientX, y: e.clientY, lng: view.lng, lat: view.lat, moved: false };
+    mapEl.classList.add("dragging");
+  });
+  mapEl.addEventListener("pointermove", function (e) {
+    if (!drag) return;
+    var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+    var cx = lngToX(drag.lng, view.z) - dx / TILE;
+    var cy = latToY(drag.lat, view.z) - dy / TILE;
+    view.lng = xToLng(cx, view.z);
+    view.lat = yToLat(cy, view.z);
+    queueRender();
+  });
+  mapEl.addEventListener("pointerup", function (e) {
+    if (!drag) return;
+    mapEl.classList.remove("dragging");
+    var wasDrag = drag.moved;
+    drag = null;
+    if (wasDrag) return;
+    var r = mapEl.getBoundingClientRect();
+    var cx = lngToX(view.lng, view.z), cy = latToY(view.lat, view.z);
+    var tx = cx + (e.clientX - r.left - r.width / 2) / TILE;
+    var ty = cy + (e.clientY - r.top - r.height / 2) / TILE;
+    picked = { gcjLng: xToLng(tx, view.z), gcjLat: yToLat(ty, view.z) };
+    queueRender();
+  });
+  mapEl.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    var r = mapEl.getBoundingClientRect();
+    var mx = e.clientX - r.left - r.width / 2;
+    var my = e.clientY - r.top - r.height / 2;
+    var cx = lngToX(view.lng, view.z) + mx / TILE;
+    var cy = latToY(view.lat, view.z) + my / TILE;
+    var anchor = { lng: xToLng(cx, view.z), lat: yToLat(cy, view.z) };
+    var nz = Math.min(MAXZ, Math.max(MINZ, view.z + (e.deltaY < 0 ? 1 : -1)));
+    if (nz === view.z) return;
+    var k = Math.pow(2, nz - view.z);
+    // 让鼠标下的地理点保持不动
+    var ax = lngToX(anchor.lng, nz), ay = latToY(anchor.lat, nz);
+    view.z = nz;
+    view.lng = xToLng(ax - mx / TILE, nz);
+    view.lat = yToLat(ay - my / TILE, nz);
+    queueRender();
+  }, { passive: false });
+
+  document.getElementById("zin").onclick = function () { view.z = Math.min(MAXZ, view.z + 1); queueRender(); };
+  document.getElementById("zout").onclick = function () { view.z = Math.max(MINZ, view.z - 1); queueRender(); };
+  document.getElementById("btn-here").onclick = function () {
+    view.lng = DEFAULT_CENTER.lng; view.lat = DEFAULT_CENTER.lat;
+    picked = { gcjLng: DEFAULT_CENTER.lng, gcjLat: DEFAULT_CENTER.lat };
+    queueRender();
+  };
+  document.getElementById("btn-goto").onclick = function () {
+    var txt = document.getElementById("addr").value.trim();
+    var m = txt.split(/[,，\s]+/).filter(Boolean).map(Number);
+    if (m.length < 2 || m.some(isNaN)) { toast("坐标格式：经度,纬度"); return; }
+    var cs = document.querySelector('input[name=cs]:checked').value;
+    var wgs = cs === "gcj" ? gcjToWgs(m[0], m[1]) : { lng: m[0], lat: m[1] };
+    var gcj = wgsToGcj(wgs.lng, wgs.lat);
+    view.lng = gcj.lng; view.lat = gcj.lat;
+    picked = { gcjLng: gcj.lng, gcjLat: gcj.lat };
+    queueRender();
+  };
+  document.querySelectorAll(".style-btn").forEach(function (b) {
+    b.onclick = function () {
+      tileStyle = b.dataset.style;
+      document.querySelectorAll(".style-btn").forEach(function (x) { x.classList.toggle("primary", x === b); });
+      queueRender();
+    };
+  });
+
+  function toast(msg) {
+    var t = document.getElementById("toast");
+    t.textContent = msg; t.style.display = "block";
+    setTimeout(function () { t.style.display = "none"; }, 2200);
+  }
+
+  okBtn.onclick = function () {
+    if (!picked) return;
+    var wgs = gcjToWgs(picked.gcjLng, picked.gcjLat);
+    okBtn.disabled = true;
+    okBtn.textContent = "正在应用…";
+    fetch("/pick", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lat: wgs.lat, lng: wgs.lng, gcjLat: picked.gcjLat, gcjLng: picked.gcjLng })
+    }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (j) {
+      document.body.innerHTML =
+        '<div style="display:flex;height:100%;align-items:center;justify-content:center;text-align:center;flex-direction:column;gap:10px">' +
+        '<div style="font-size:22px">✓ 已应用</div>' +
+        '<div style="color:#9aa0a6">WGS-84 ' + wgs.lat.toFixed(6) + ", " + wgs.lng.toFixed(6) + '</div>' +
+        '<div style="color:#6f757d;font-size:13px">可以关闭此页，回到终端查看会话状态</div></div>';
+    }).catch(function (e) {
+      okBtn.disabled = false;
+      okBtn.textContent = "应用到 iPhone";
+      toast("失败：" + e.message);
+    });
+  };
+  document.getElementById("btn-cancel").onclick = function () {
+    fetch("/cancel", { method: "POST" }).catch(function () {});
+    document.body.innerHTML = '<div style="display:flex;height:100%;align-items:center;justify-content:center;color:#6f757d">已取消</div>';
+  };
+
+  document.querySelector('.style-btn[data-style="8"]').classList.add("primary");
+  window.addEventListener("resize", queueRender);
+  render();
+})();
+</script>
+</body>
+</html>

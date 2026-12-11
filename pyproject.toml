@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ios-location-simulator"
+version = "0.2.0"
+description = "Simulate an iPhone's GPS location over USB on Windows (GUI + CLI + map picker)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "iosloc contributors" }]
+keywords = [
+  "ios", "iphone", "location", "gps", "simulator", "spoof",
+  "pymobiledevice3", "windows", "tkinter",
+]
+classifiers = [
+  "Environment :: Win32 (MS Windows)",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Topic :: Utilities",
+]
+dependencies = ["pymobiledevice3>=11.0", "Pillow>=9.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyinstaller>=6"]
+
+[project.scripts]
+locsim = "locsim.cli:main"
+
+[project.gui-scripts]
+locsim-gui = "locsim.gui:main"
+
+[project.urls]
+Homepage = "https://github.com/OWNER/ios-location-simulator"
+Issues = "https://github.com/OWNER/ios-location-simulator/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+locsim = ["assets/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
