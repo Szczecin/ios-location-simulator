@@ -1,5 +1,7 @@
 # iOS 位置模拟器（iOS Location Simulator）
 
+[![CI](https://github.com/Szczecin/ios-location-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/Szczecin/ios-location-simulator/actions/workflows/ci.yml)
+
 通过 USB 在 Windows 上给 iPhone 设置模拟定位：带地图选点的图形界面，外加命令行。
 
 包名和命令叫 **`locsim`**（location simulator）；仓库名用描述性全称，方便别人搜到。

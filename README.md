@@ -1,5 +1,7 @@
 # iOS Location Simulator
 
+[![CI](https://github.com/Szczecin/ios-location-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/Szczecin/ios-location-simulator/actions/workflows/ci.yml)
+
 Set an iPhone's simulated GPS location from a Windows PC over USB — GUI with a
 clickable map, plus a CLI for scripting.
 
